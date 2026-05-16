@@ -1,0 +1,23 @@
+{
+  "skill_name": "api-finder",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I'm building a weather dashboard for my React app. What API can I use to get real-time weather data?",
+      "expected_output": "Table of weather APIs ranked by relevance, including OpenWeatherMap, WeatherAPI, NOAA, etc. with auth type, HTTPS, rate limits, and quick start examples.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "I need to send emails from my backend service. Which APIs are available for email delivery?",
+      "expected_output": "Email service APIs (SendGrid, Mailgun, AWS SES, etc.) ranked by relevance with pricing, free tier info, and integration examples.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Find me APIs for cryptocurrency prices and blockchain data. I want to build a crypto tracker.",
+      "expected_output": "Cryptocurrency/blockchain APIs (CoinGecko, CoinMarketCap, Etherscan, etc.) with auth, HTTPS support, and rate limit details.",
+      "files": []
+    }
+  ]
+}
