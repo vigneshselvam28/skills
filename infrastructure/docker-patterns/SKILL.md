@@ -1,142 +1,76 @@
 ---
 name: docker-patterns
-description: Build efficient, reproducible, multi-architecture Docker images. Use when containerizing applications, building for both x86 and ARM (Pi), or optimizing image size and layer caching.
+description: Builds small, reproducible Docker images with multi-stage builds, layer caching, non-root users, and linux/arm64 builds for the Raspberry Pi 4B. Use when writing or changing a Dockerfile or building images for Pi deploys. Not for local dev loops or CI test runners.
 ---
 
 # Docker Patterns
 
-## Overview
+Images run on a Raspberry Pi 4B, which is arm64. Every image must build for `linux/arm64`. A plain `docker build` produces the host architecture, so a Mac build will not run on the Pi unless you use buildx with `--platform`.
 
-Docker images should be: reproducible (same inputs = same output), small (fast to pull), and portable (run everywhere). Multi-stage builds, layer caching strategy, and security hardening are the patterns that make this happen.
+Not for local development (use docker-compose) or CI test runners (use the host runner).
 
-## When to Use
+## 1. Dockerfile Rules
 
-- Containerizing a new service
-- Building for multiple architectures (Mac Mini linux/amd64 + Raspberry Pi linux/arm64)
-- Optimizing image size or build time
-- Securing a Dockerfile against vulnerabilities
+1. Multi-stage. The builder holds build tools and dev dependencies. The runtime stage holds only the built app and production dependencies.
+2. Order layers by change rate: copy dependency manifests and install first, copy source last.
+3. Pin the base image to a version (`node:20.10.0-alpine`), never `latest` or an unpinned tag.
+4. Run as non-root. Create the user and group with fixed IDs, use `COPY --chown`, and set `USER` before `CMD`.
+5. Never `COPY` or `ARG` a secret into a layer. `docker history` shows it. Inject secrets at runtime through env vars, Docker secrets or mounted files.
+6. Clean caches in the same `RUN` that creates them.
+7. Use Alpine or distroless. Install only the packages the app needs.
 
-## When NOT to Use
-
-- For local development (use docker-compose instead, rebuilds are frequent)
-- For CI/CD test runners (use the host runner; Docker adds overhead for CI)
-
-## Multi-Stage Dockerfile Pattern
+Node example:
 
 ```dockerfile
-# Stage 1: Builder (large, has build tools)
-FROM node:20-alpine AS builder
+FROM node:20.10.0-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
 
-# Stage 2: Runtime (minimal, only app code)
-FROM node:20-alpine
+FROM node:20.10.0-alpine
 WORKDIR /app
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/package*.json ./
+RUN addgroup -g 1001 nodejs && adduser -S nodejs -u 1001
+COPY --from=builder --chown=nodejs:nodejs /app/dist ./dist
+COPY --from=builder --chown=nodejs:nodejs /app/package*.json ./
 RUN npm ci --production
-USER node
+USER nodejs
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
 ```
 
-**Why:** Builder stage has 500MB of dev dependencies. Runtime stage has only 50MB (prod deps + app code). Final image is 50MB, not 500MB.
-
-## Layer Caching Strategy
-
-**Principle:** large, infrequently-changing layers go early; small, frequently-changing layers go last.
-
-```dockerfile
-# Good: deps first (change rarely), code last (change often)
-FROM node:20-alpine
-COPY package*.json ./
-RUN npm ci                 # Layer A: stable, cached between builds
-COPY . .                   # Layer B: rebuilds when code changes
-RUN npm run build
-
-# Bad: code first (change often), deps last
-FROM node:20-alpine
-COPY . .                   # Layer A: rebuilds often, invalidates cache
-RUN npm ci                 # Layer B: rebuilds with Layer A even if unchanged
-RUN npm run build
-```
-
-## Multi-Architecture Builds (buildx)
-
-For Athena: build for both linux/amd64 (Mac Mini) and linux/arm64 (Raspberry Pi).
+## 2. Building for the Pi
 
 ```bash
-# Enable buildx (Docker buildkit)
 docker buildx create --name builder --driver-opt network=host
 docker buildx use builder
 
-# Build multi-arch image and push to registry
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t registry.example.com/myapp:latest \
-  --push .
-
-# Or build locally (single arch), useful for testing
+# Local single-arch test build, arm64 for the Pi
 docker buildx build --platform linux/arm64 -t myapp:arm64 .
+
+# Push a multi-arch image (add amd64 only if the project needs it)
+docker buildx build --platform linux/arm64,linux/amd64 -t <registry>/myapp:<tag> --push .
 ```
 
-## Security Hardening
+Test the arm64 image on the Pi or under arm64 emulation before calling it shipped. Do not rely on the amd64 image.
 
-```dockerfile
-FROM node:20-alpine
+## 3. Red Flags and Fixes
 
-# Use non-root user (not root)
-RUN addgroup -g 1001 nodejs && \
-    adduser -S nodejs -u 1001
+- Layer over 100 MB: the builder's leftovers leaked into the runtime stage. Split stages and clean in the same `RUN`.
+- Secret visible in `docker history`: remove it, rotate the secret, rebuild without it.
+- Image over 400 MB: base image is too heavy. Switch to Alpine or distroless.
+- Image fails on the Pi with an exec format error: it was built for amd64 only. Rebuild with `--platform linux/arm64`.
+- Container runs as root: add a non-root user.
+- `FROM ...:latest`: pin the version.
 
-# Don't install unnecessary packages (Alpine is already minimal)
-# Avoid: alpine + apk add *; each package = potential vulnerability
+## 4. Verification
 
-# Copy files with correct permissions (not as root)
-COPY --chown=nodejs:nodejs . .
-
-# Switch to non-root user before CMD
-USER nodejs
-
-# No secrets in Dockerfile
-# Secret handling: use Docker secrets, environment variables, or mounted volumes
-```
-
-## Common Rationalizations
-
-| Rationalization | Why It's Wrong | Correct Behavior |
-|---|---|---|
-| "Just use one big stage" | No layer caching, slow builds, large images | Multi-stage; separate builder from runtime |
-| "Use the latest tag" | Breaks reproducibility (image changes without warning) | Pin base image version (node:20.10.0, not node:latest) |
-| "Run as root, fix it later" | Security debt, exploits get full container access | Run as non-root from day one |
-| "Don't need buildx, just build locally" | Builds for wrong architecture (arm64 build runs on amd64 host) | Use buildx for cross-compile |
-
-## Red Flags
-
-- **Large layers** (each > 100MB)
-  - Sign: Dockerfile has unnecessary tools, copied cache, build artifacts
-  - Fix: multi-stage builder, clean up in same RUN command
-
-- **Secret artifacts in layers** (API keys, passwords in COPY)
-  - Sign: docker history shows secrets
-  - Fix: use Docker secrets or build-time args, exclude from final image
-
-- **Base image bloat** (FROM ubuntu instead of alpine)
-  - Sign: image 400MB+
-  - Fix: use alpine or distroless base
-
-- **Single-arch builds** (only linux/amd64 available)
-  - Sign: image fails on Raspberry Pi
-  - Fix: use buildx with --platform linux/amd64,linux/arm64
-
-## Verification
-
-Before shipping a Docker image:
-- [ ] Multi-stage build: builder and runtime are separate
-- [ ] Layer audit: no layer > 100MB
-- [ ] Security scan: docker scan or trivy shows no critical vulns
-- [ ] Builds for both linux/amd64 and linux/arm64
-- [ ] Tests run in final image (confirms it actually works)
-- [ ] No secrets in docker history
+- [ ] Builder and runtime stages are separate.
+- [ ] No layer over 100 MB (check with `docker history <image>`).
+- [ ] `trivy image <image>` (or `docker scan`) shows no critical vulnerabilities.
+- [ ] Image builds for `linux/arm64`.
+- [ ] Tests run inside the final image and pass.
+- [ ] No secrets in `docker history`.
+- [ ] Process runs as the non-root user.
+- [ ] Base image pinned to a version.

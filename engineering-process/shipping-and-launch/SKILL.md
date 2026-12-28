@@ -1,309 +1,111 @@
 ---
 name: shipping-and-launch
-description: Prepares production launches. Use when preparing to deploy to production. Use when you need a pre-launch checklist, when setting up monitoring, when planning a staged rollout, or when you need a rollback strategy.
+description: Sets up CI quality gates and runs production launches for non-Foundry projects, with feature flags, staged rollout thresholds, rollback plans and post-launch checks. Use when setting up CI, deploying to production, or planning a rollout. Not for Foundry, which deploys through its Ivaldi service.
 ---
 
 # Shipping and Launch
 
-## Overview
+Foundry's own services deploy through its Ivaldi service with an owner passkey. Never deploy them by hand. This skill is for other projects.
 
-Ship with confidence. The goal is not just to deploy — it's to deploy safely, with monitoring in place, a rollback plan ready, and a clear understanding of what success looks like. Every launch should be reversible, observable, and incremental.
+Every launch must be reversible, observable and incremental.
 
-## When to Use
+## 1. CI Quality Gates
 
-- Deploying a feature to production for the first time
-- Releasing a significant change to users
-- Migrating data or infrastructure
-- Opening a beta or early access program
-- Any deployment that carries risk (all of them)
+Run these in order on every PR and push to main. Stop at the first failure.
 
-## The Pre-Launch Checklist
+1. Lint (eslint, prettier)
+2. Type check (`npx tsc --noEmit`)
+3. Unit tests
+4. Build, with no warnings
+5. Integration tests against a throwaway database
+6. E2E (Playwright/Cypress), optional
+7. Dependency audit (`npm audit --audit-level=high` for Node)
+8. Bundle size check
 
-### Code Quality
+Rules:
+- Never disable a gate. Lint fails: fix the lint. Test fails: fix the code.
+- CI never holds production secrets. Store CI credentials in GitHub Secrets, even for test databases.
+- Failed CI: paste the exact failure output to the agent and ask for a fix verified locally before the next push.
+- Pipeline over 10 minutes: cache dependencies, run lint/typecheck/test/build as parallel jobs, path-filter, shard tests, move slow tests to a schedule, then larger runners.
+- Branch protection: at least 1 approval, required status checks, no force-push to main.
+- Dependabot or Renovate weekly, at most 5 open PRs. Name a build cop to fix or revert a broken build.
 
-- [ ] All tests pass (unit, integration, e2e)
-- [ ] Build succeeds with no warnings
-- [ ] Lint and type checking pass
-- [ ] Code reviewed and approved
-- [ ] No TODO comments that should be resolved before launch
-- [ ] No `console.log` debugging statements in production code
-- [ ] Error handling covers expected failure modes
+## 2. Pre-Launch Checklist
 
-### Security
+Do not launch until every item is true:
+- Tests, build, lint and type check pass on the release commit.
+- No secrets in code or git history. No `console.log` debug output in production code.
+- Input validation and auth checks on every user-facing endpoint.
+- CORS lists specific origins, not `*`. Security headers set (CSP, HSTS). Auth endpoints rate limited.
+- Environment variables set in production. Migrations applied or ready, with the rollback command written down.
+- Health endpoint returns 200. Error reporting and logs configured. DNS, SSL and CDN set up.
+- Accessible: keyboard works, contrast 4.5:1 for text, zero axe-core or Lighthouse warnings.
+- Performance: Core Web Vitals in "Good", no N+1 queries on critical paths, indexes for hot queries, bundle within budget.
+- README, API docs and changelog updated.
 
-- [ ] No secrets in code or version control
-- [ ] `npm audit` shows no critical or high vulnerabilities
-- [ ] Input validation on all user-facing endpoints
-- [ ] Authentication and authorization checks in place
-- [ ] Security headers configured (CSP, HSTS, etc.)
-- [ ] Rate limiting on authentication endpoints
-- [ ] CORS configured to specific origins (not wildcard)
+## 3. Feature Flags
 
-### Performance
+Deploy with the flag off. Release separately.
 
-- [ ] Core Web Vitals within "Good" thresholds
-- [ ] No N+1 queries in critical paths
-- [ ] Images optimized (compression, responsive sizes, lazy loading)
-- [ ] Bundle size within budget
-- [ ] Database queries have appropriate indexes
-- [ ] Caching configured for static assets and repeated queries
+1. Deploy with flag OFF. Verify health and error monitoring.
+2. Enable for the team. Watch 24 hours.
+3. Canary at 5%. Watch 24-48 hours against baseline.
+4. Raise to 25%, 50%, 100%. Same monitoring each step. Be ready to drop back a step.
+5. Full rollout. Watch 1 week. Then remove the flag and dead code path.
 
-### Accessibility
+Rules:
+- Every flag has an owner and an expiry date. Remove it within 2 weeks of full rollout.
+- Do not nest flags. Test both states in CI.
+- A flag is also the fastest kill switch: disable it instead of redeploying.
 
-- [ ] Keyboard navigation works for all interactive elements
-- [ ] Screen reader can convey page content and structure
-- [ ] Color contrast meets WCAG 2.1 AA (4.5:1 for text)
-- [ ] Focus management correct for modals and dynamic content
-- [ ] Error messages are descriptive and associated with form fields
-- [ ] No accessibility warnings in axe-core or Lighthouse
+## 4. Staged Rollout Thresholds
 
-### Infrastructure
+Compare each stage to the pre-release baseline.
 
-- [ ] Environment variables set in production
-- [ ] Database migrations applied (or ready to apply)
-- [ ] DNS and SSL configured
-- [ ] CDN configured for static assets
-- [ ] Logging and error reporting configured
-- [ ] Health check endpoint exists and responds
+| Metric | Advance | Hold and investigate | Roll back |
+|---|---|---|---|
+| Error rate | within 10% | 10-100% above | more than 2x |
+| P95 latency | within 20% | 20-50% above | more than 50% above |
+| Client JS errors | no new error types | new errors at under 0.1% of sessions | new errors at over 0.1% |
+| Business metric | neutral or up | down under 5% (may be noise) | down over 5% |
 
-### Documentation
+Roll back immediately on: error rate over 2x, P95 over 50% worse, user reports spiking, data integrity problems, or a security vulnerability.
 
-- [ ] README updated with any new setup requirements
-- [ ] API documentation current
-- [ ] ADRs written for any architectural decisions
-- [ ] Changelog updated
-- [ ] User-facing documentation updated (if applicable)
+Production deploy from main: after the deploy, watch errors for 15 minutes. Errors appear: roll back.
 
-## Feature Flag Strategy
+## 5. Rollback Plan (write before deploying)
 
-Ship behind feature flags to decouple deployment from release:
+Record in the release notes:
+- Trigger conditions, using the thresholds above.
+- Steps, fastest first: disable the flag (under 1 minute), redeploy the previous version (under 5 minutes), or `git revert <commit>` and push.
+- Database rollback if a migration has one (under 15 minutes), e.g. `npx prisma migrate rollback`. State whether data the feature wrote is kept or cleaned up.
+- Who to tell when rolling back.
 
-```typescript
-// Feature flag check
-const flags = await getFeatureFlags(userId);
+Test the rollback path, or confirm it works, before the launch.
 
-if (flags.taskSharing) {
-  // New feature: task sharing
-  return <TaskSharingPanel task={task} />;
-}
+## 6. Post-Launch Verification
 
-// Default: existing behavior
-return null;
-```
+First hour, in order:
+1. Health endpoint returns 200.
+2. Error dashboard shows no new error types.
+3. Latency shows no regression.
+4. Run the critical user flow by hand.
+5. Logs flow and are readable.
+6. Rollback mechanism confirmed.
 
-**Feature flag lifecycle:**
+## 7. Monitoring
 
-```
-1. DEPLOY with flag OFF     → Code is in production but inactive
-2. ENABLE for team/beta     → Internal testing in production environment
-3. GRADUAL ROLLOUT          → 5% → 25% → 50% → 100% of users
-4. MONITOR at each stage    → Watch error rates, performance, user feedback
-5. CLEAN UP                 → Remove flag and dead code path after full rollout
-```
-
-**Rules:**
-- Every feature flag has an owner and an expiration date
-- Clean up flags within 2 weeks of full rollout
-- Don't nest feature flags (creates exponential combinations)
-- Test both flag states (on and off) in CI
-
-## Staged Rollout
-
-### The Rollout Sequence
-
-```
-1. DEPLOY to staging
-   └── Full test suite in staging environment
-   └── Manual smoke test of critical flows
-
-2. DEPLOY to production (feature flag OFF)
-   └── Verify deployment succeeded (health check)
-   └── Check error monitoring (no new errors)
-
-3. ENABLE for team (flag ON for internal users)
-   └── Team uses the feature in production
-   └── 24-hour monitoring window
-
-4. CANARY rollout (flag ON for 5% of users)
-   └── Monitor error rates, latency, user behavior
-   └── Compare metrics: canary vs. baseline
-   └── 24-48 hour monitoring window
-   └── Advance only if all thresholds pass (see table below)
-
-5. GRADUAL increase (25% -> 50% -> 100%)
-   └── Same monitoring at each step
-   └── Ability to roll back to previous percentage at any point
-
-6. FULL rollout (flag ON for all users)
-   └── Monitor for 1 week
-   └── Clean up feature flag
-```
-
-### Rollout Decision Thresholds
-
-Use these thresholds to decide whether to advance, hold, or roll back at each stage:
-
-| Metric | Advance (green) | Hold and investigate (yellow) | Roll back (red) |
-|--------|-----------------|-------------------------------|-----------------|
-| Error rate | Within 10% of baseline | 10-100% above baseline | >2x baseline |
-| P95 latency | Within 20% of baseline | 20-50% above baseline | >50% above baseline |
-| Client JS errors | No new error types | New errors at <0.1% of sessions | New errors at >0.1% of sessions |
-| Business metrics | Neutral or positive | Decline <5% (may be noise) | Decline >5% |
-
-### When to Roll Back
-
-Roll back immediately if:
-- Error rate increases by more than 2x baseline
-- P95 latency increases by more than 50%
-- User-reported issues spike
-- Data integrity issues detected
-- Security vulnerability discovered
-
-## Monitoring and Observability
-
-### What to Monitor
-
-```
-Application metrics:
-├── Error rate (total and by endpoint)
-├── Response time (p50, p95, p99)
-├── Request volume
-├── Active users
-└── Key business metrics (conversion, engagement)
-
-Infrastructure metrics:
-├── CPU and memory utilization
-├── Database connection pool usage
-├── Disk space
-├── Network latency
-└── Queue depth (if applicable)
-
-Client metrics:
-├── Core Web Vitals (LCP, INP, CLS)
-├── JavaScript errors
-├── API error rates from client perspective
-└── Page load time
-```
-
-### Error Reporting
-
-```typescript
-// Set up error boundary with reporting
-class ErrorBoundary extends React.Component {
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    // Report to error tracking service
-    reportError(error, {
-      componentStack: info.componentStack,
-      userId: getCurrentUser()?.id,
-      page: window.location.pathname,
-    });
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return <ErrorFallback onRetry={() => this.setState({ hasError: false })} />;
-    }
-    return this.props.children;
-  }
-}
-
-// Server-side error reporting
-app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
-  reportError(err, {
-    method: req.method,
-    url: req.url,
-    userId: req.user?.id,
-  });
-
-  // Don't expose internals to users
-  res.status(500).json({
-    error: { code: 'INTERNAL_ERROR', message: 'Something went wrong' },
-  });
-});
-```
-
-### Post-Launch Verification
-
-In the first hour after launch:
-
-```
-1. Check health endpoint returns 200
-2. Check error monitoring dashboard (no new error types)
-3. Check latency dashboard (no regression)
-4. Test the critical user flow manually
-5. Verify logs are flowing and readable
-6. Confirm rollback mechanism works (dry run if possible)
-```
-
-## Rollback Strategy
-
-Every deployment needs a rollback plan before it happens:
-
-```markdown
-## Rollback Plan for [Feature/Release]
-
-### Trigger Conditions
-- Error rate > 2x baseline
-- P95 latency > [X]ms
-- User reports of [specific issue]
-
-### Rollback Steps
-1. Disable feature flag (if applicable)
-   OR
-1. Deploy previous version: `git revert <commit> && git push`
-2. Verify rollback: health check, error monitoring
-3. Communicate: notify team of rollback
-
-### Database Considerations
-- Migration [X] has a rollback: `npx prisma migrate rollback`
-- Data inserted by new feature: [preserved / cleaned up]
-
-### Time to Rollback
-- Feature flag: < 1 minute
-- Redeploy previous version: < 5 minutes
-- Database rollback: < 15 minutes
-```
-## See Also
-
-- For security pre-launch checks, see `references/security-checklist.md`
-- For performance pre-launch checklist, see `references/performance-checklist.md`
-- For accessibility verification before launch, see `references/accessibility-checklist.md`
-
-## Common Rationalizations
-
-| Rationalization | Reality |
-|---|---|
-| "It works in staging, it'll work in production" | Production has different data, traffic patterns, and edge cases. Monitor after deploy. |
-| "We don't need feature flags for this" | Every feature benefits from a kill switch. Even "simple" changes can break things. |
-| "Monitoring is overhead" | Not having monitoring means you discover problems from user complaints instead of dashboards. |
-| "We'll add monitoring later" | Add it before launch. You can't debug what you can't see. |
-| "Rolling back is admitting failure" | Rolling back is responsible engineering. Shipping a broken feature is the failure. |
+- Server: error rate (total and per endpoint), p50/p95/p99 latency, request volume, DB pool, disk, queue depth.
+- Client: LCP, INP, CLS, JS errors.
+- Error boundary and server error handler both report to the tracking service. The server returns a generic 500.
 
 ## Red Flags
 
-- Deploying without a rollback plan
-- No monitoring or error reporting in production
-- Big-bang releases (everything at once, no staging)
-- Feature flags with no expiration or owner
-- No one monitoring the deploy for the first hour
-- Production environment configuration done by memory, not code
-- "It's Friday afternoon, let's ship it"
+- Deploying with no rollback plan or no production monitoring.
+- Big-bang release, flags with no owner, or nobody watching the first hour.
+- Production config set by memory, not code.
 
-## Verification
+## Finish Check
 
-Before deploying:
-
-- [ ] Pre-launch checklist completed (all sections green)
-- [ ] Feature flag configured (if applicable)
-- [ ] Rollback plan documented
-- [ ] Monitoring dashboards set up
-- [ ] Team notified of deployment
-
-After deploying:
-
-- [ ] Health check returns 200
-- [ ] Error rate is normal
-- [ ] Latency is normal
-- [ ] Critical user flow works
-- [ ] Logs are flowing
-- [ ] Rollback tested or verified ready
+Before deploy: checklist complete, flag configured, rollback written, dashboards live, team told.
+After deploy: health 200, error and latency normal, critical flow works, logs flowing, rollback verified.
