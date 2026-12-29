@@ -1,3 +1,7 @@
+## 2.1.0, 2026-12-29
+
+Added `project-lifecycle`: how a project is created, kept independent, maintained and retired. Based on a survey of ten existing projects.
+
 ## 2.0.0, 2026-12-28
 
 Merged 30 skills into 17 by job, cut each to under 6 KB, and made this repository the single source through links. Old skills are in `archive/`.

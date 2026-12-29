@@ -1,6 +1,6 @@
 # Skills
 
-17 engineering skills for Claude Code. This repository is the only source: `~/.claude/skills/<name>` links to the
+18 engineering skills for Claude Code. This repository is the only source: `~/.claude/skills/<name>` links to the
 folder here, so an edit takes effect without copying.
 
 | Skill | Use it for | Merged from |
@@ -13,6 +13,7 @@ folder here, so an edit takes effect without copying.
 | [security-and-hardening](code-quality/security-and-hardening/SKILL.md) | Rules for writing security-sensitive code that handles untrusted input, authentication, sessions, secrets, storage, uploads or third-party calls. |  |
 | [documentation-and-adrs](documentation/documentation-and-adrs/SKILL.md) | Rules for recording decisions in ADRs, documenting public APIs and keeping READMEs, changelogs and agent rules files current. |  |
 | [investigate](engineering-process/investigate/SKILL.md) | Finds the root cause of a bug, failing test, broken build or unexpected error before any fix. | debugging-and-error-recovery |
+| [project-lifecycle](engineering-process/project-lifecycle/SKILL.md) | Decides whether work needs a new project, and how one is named, set up, kept independent, maintained and retired. |  |
 | [performance-optimization](engineering-process/performance-optimization/SKILL.md) | Finds and fixes measured performance bottlenecks in web front ends and backend services. |  |
 | [shipping-and-launch](engineering-process/shipping-and-launch/SKILL.md) | Sets up CI quality gates and runs production launches for non-Foundry projects, with feature flags, staged rollout thresholds, rollback plans and post-launch checks. | ci-cd-and-automation |
 | [spec-driven-development](engineering-process/spec-driven-development/SKILL.md) | Writes a spec, plan and ordered task list before coding, then builds in thin verified slices. | planning-and-task-breakdown, incremental-implementation |
